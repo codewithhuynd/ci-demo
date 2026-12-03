@@ -1,4 +1,5 @@
 name: CI
+
 on:
   pull_request:
     branches: [main]
@@ -6,16 +7,93 @@ on:
     branches: [main]
 
 jobs:
+  # Tang 1 - Giai doan commit: phan tich tinh + kiem thu don vi + coverage
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install Flake8
-        run: pip install flake8==7.3.0
+      - name: Install tools
+        run: pip install flake8==7.3.0 coverage==7.18.0
       - name: Lint with Flake8
         run: flake8 .
-      - name: Run unit tests
-        run: python -m unittest discover -v
+      - name: Run unit tests with coverage
+        run: coverage run -m unittest discover -p "test_score.py" -v
+      - name: Coverage report
+        run: coverage report -m --include="score.py" --fail-under=100
+
+  # Tang 2 - Kiem thu tich hop: score.py + grades.py + SQLite
+  integration-test:
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Run integration tests
+        run: python -m unittest discover -p "test_integration*.py" -v
+
+  # Tang 3 - Kiem thu dau cuoi: chay chuong trinh nhu nguoi dung
+  e2e-test:
+    needs: integration-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Run end-to-end tests
+        run: python -m unittest discover -p "test_e2e*.py" -v
+
+  # CD - chi chay khi ma da vao main va qua du 3 tang kiem thu
+  deploy:
+    needs: e2e-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build site
+        run: |
+          mkdir -p _site
+          cp site/index.html _site/
+          sed -i "s/__COMMIT__/${GITHUB_SHA::7}/" _site/index.html
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+  # Kiem thu khoi sau trien khai: trang that co dung phien ban moi khong
+  smoke-test:
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployed page
+        env:
+          URL: ${{ needs.deploy.outputs.page_url }}
+        run: |
+          SHORT_SHA=${GITHUB_SHA::7}
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "$URL" | grep -q "$SHORT_SHA"; then
+              echo "Trang dang chay commit $SHORT_SHA"
+              exit 0
+            fi
+            echo "Chua thay phien ban moi, thu lai sau 10 giay..."
+            sleep 10
+          done
+          echo "Trang khong hien commit $SHORT_SHA"
+          exit 1
